@@ -4,7 +4,8 @@ const GAP_MS = 150000;
 const COLORS = ["#2a6fdb", "#e8833a", "#2a9d8f", "#9b5de5", "#d1495b", "#6b7280"];
 const DETECTORS = ["threshold", "zscore", "ewma"];
 const DETECTOR_COLORS = {threshold: "#e8833a", zscore: "#9b5de5", ewma: "#2a9d8f"};
-const METRIC_NAMES = {rtt_avg_ms: "RTT", packet_loss_percentage: "loss"};
+const METRIC_NAMES = {rtt_avg_ms: "RTT", packet_loss_percentage: "loss", jitter_ms: "jitter", throughput_mbps: "throughput"};
+const Y_STEPS = {packet_loss_percentage: 5, jitter_ms: 1};
 const Y_AXIS_WIDTH = 48;
 const TIMELINE_ROW_PX = 26;
 
@@ -318,7 +319,7 @@ function updateCharts(containerId, series, field, {log, unit, metric, window}) {
 
     const values = series.flatMap((s) => s.rows.map((r) => r[field])).filter((v) => v !== null);
     const top = Math.max(0, ...values);
-    const step = metric === "packet_loss_percentage" ? 5 : 10;
+    const step = Y_STEPS[metric] ?? 10;
     const yMax = log ? Math.max(top, 1) * 1.3 : Math.max(Math.ceil(top / step) * step, step);
     const total = values.length;
 
@@ -464,6 +465,10 @@ async function refresh() {
             {log: logCheckbox.checked, unit: logCheckbox.checked ? "ms (log)" : "ms", metric: "rtt_avg_ms", window});
         updateCharts("loss-charts", series, "packet_loss_percentage",
             {log: false, unit: "%", metric: "packet_loss_percentage", window});
+        updateCharts("jitter-charts", series, "jitter_ms",
+            {log: false, unit: "ms", metric: "jitter_ms", window});
+        updateCharts("throughput-charts", series, "throughput_mbps",
+            {log: true, unit: "Mbit/s (log)", metric: "throughput_mbps", window});
         updateTimeline(alerts, series.map((s) => s.label), window);
         renderAlerts("open-alerts", alerts.filter((a) => a.closed_at === null), "No open alerts");
         renderAlerts("recent-alerts", alerts.filter((a) => overlapsWindow(a, window)).slice(0, 30),
