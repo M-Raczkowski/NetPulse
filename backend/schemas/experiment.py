@@ -16,4 +16,5 @@ class ExperimentResponse(BaseModel):
     finished_utc: AwareDatetime | None
     scenarios: list[str]
     repeats: int
+    plan: list[str] | None = None
     events: list[ExperimentEvent]

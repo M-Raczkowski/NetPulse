@@ -27,6 +27,7 @@ SCENARIOS = {
 }
 DEFAULT_SCENARIOS = ("delay20", "delay150", "loss2", "loss10", "delay50", "loss5")
 AGENTS = ("agent-1", "agent-2", "agent-3")
+SHARED_TARGET = "responder"
 
 
 def now_iso() -> str:
@@ -111,12 +112,44 @@ def run_agent(stop: threading.Event, events: Path, agent: str, schedule: list[tu
         stop.set()
 
 
+def run_plan(stop: threading.Event, events: Path, plan: list[tuple[str, str]], disturb: int, recover: int) -> None:
+    try:
+        for index, (service, name) in enumerate(plan, start=1):
+            scope = "shared" if service == SHARED_TARGET else "local"
+            set_netem(service, SCENARIOS[name])
+            log_event(events, "inject_start", scenario=name, netem=SCENARIOS[name], repeat=index, agent=service,
+                      scope=scope)
+            if stop.wait(disturb):
+                return
+            clear_netem(service)
+            log_event(events, "inject_end", scenario=name, repeat=index, agent=service, scope=scope)
+            rest = min(recover, FINAL_REST_S) if index == len(plan) else recover
+            if stop.wait(rest):
+                return
+    except Exception as error:
+        log_event(events, "error", message=repr(error))
+        stop.set()
+
+
+def parse_plan(items: list[str]) -> list[tuple[str, str]]:
+    plan = []
+    for item in items:
+        service, _, name = item.partition(":")
+        if service not in (*AGENTS, SHARED_TARGET) or name not in SCENARIOS:
+            raise SystemExit(f"bad plan step {item!r}; use <agent-N|responder>:<scenario>")
+        plan.append((service, name))
+    return plan
+
+
 def fetch_results(base_url: str, out_dir: Path, since: str, until: str) -> None:
     measurements = httpx.get(f"{base_url}/measurements",
                              params={"since": since, "until": until, "limit": 1_000_000}, timeout=120)
     alerts = httpx.get(f"{base_url}/alerts", params={"limit": 1_000_000}, timeout=120)
+    incidents = httpx.get(f"{base_url}/incidents", params={"limit": 1_000_000}, timeout=120)
     (out_dir / "measurements.json").write_text(json.dumps(measurements.json()), encoding="utf-8")
     (out_dir / "alerts.json").write_text(json.dumps(alerts.json()), encoding="utf-8")
+    if incidents.status_code == 200:
+        (out_dir / "incidents.json").write_text(json.dumps(incidents.json()), encoding="utf-8")
 
 
 def build_schedules(agents: list[str], scenarios: list[str], repeats: int, rng: random.Random) -> dict:
@@ -144,10 +177,14 @@ def main() -> None:
     parser.add_argument("--stagger", type=int, help="seconds between the first faults of consecutive agents "
                                                     "(default: (disturb + recover) / number of agents)")
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--plan", nargs="+", metavar="SERVICE:SCENARIO",
+                        help="run these faults one after another instead of per-agent schedules, e.g. "
+                             "responder:jitter agent-2:jitter; a fault on the responder hits all agents at once")
     args = parser.parse_args()
 
+    plan = parse_plan(args.plan) if args.plan else None
     stagger = args.stagger or (args.disturb + args.recover) // len(args.agents)
-    if args.disturb >= stagger:
+    if plan is None and args.disturb >= stagger:
         raise SystemExit(f"--disturb {args.disturb} s is not shorter than the stagger {stagger} s; faults would overlap")
     check_stack(args.base_url)
     detectors = detector_config()
@@ -160,19 +197,31 @@ def main() -> None:
     out_dir.mkdir(parents=True)
     events = out_dir / "events.jsonl"
     started = now_iso()
-    schedules = build_schedules(args.agents, args.scenarios, args.repeats, random.Random(args.seed))
-    parameters = {**vars(args), "run_id": run_id, "git_commit": git_commit(), "scenario_netem": SCENARIOS,
-                  "stagger": stagger, "schedules": schedules, "detectors": detectors, "started_utc": started}
+    if plan:
+        schedules = {"plan": [f"{service}:{name}" for service, name in plan]}
+        parameters = {**vars(args), "agents": list(AGENTS), "scenarios": sorted({name for _, name in plan}),
+                      "repeats": 1, "plan": schedules["plan"]}
+    else:
+        schedules = build_schedules(args.agents, args.scenarios, args.repeats, random.Random(args.seed))
+        parameters = {**vars(args)}
+    parameters.update({"run_id": run_id, "git_commit": git_commit(), "scenario_netem": SCENARIOS,
+                       "stagger": stagger, "schedules": schedules, "detectors": detectors, "started_utc": started})
     (out_dir / "run.json").write_text(json.dumps(parameters, indent=2), encoding="utf-8")
 
     stop = threading.Event()
-    threads = [threading.Thread(target=run_agent, daemon=True,
-                                args=(stop, events, agent, schedules[agent], index * stagger, args.disturb, args.recover))
-               for index, agent in enumerate(args.agents)]
+    if plan:
+        threads = [threading.Thread(target=run_plan, daemon=True,
+                                    args=(stop, events, plan, args.disturb, args.recover))]
+    else:
+        threads = [threading.Thread(target=run_agent, daemon=True,
+                                    args=(stop, events, agent, schedules[agent], index * stagger, args.disturb,
+                                          args.recover))
+                   for index, agent in enumerate(args.agents)]
+    services = (*AGENTS, SHARED_TARGET)
     completed = False
     try:
-        for agent in args.agents:
-            clear_netem(agent)
+        for service in services:
+            clear_netem(service)
         log_event(events, "baseline_start", seconds=args.baseline)
         time.sleep(args.baseline)
         log_event(events, "baseline_end")
@@ -185,8 +234,8 @@ def main() -> None:
         stop.set()
         for thread in threads:
             thread.join(timeout=10)
-        for agent in args.agents:
-            clear_netem(agent)
+        for service in services:
+            clear_netem(service)
         finished = now_iso()
         log_event(events, "finished", completed=completed)
         parameters["finished_utc"] = finished

@@ -20,6 +20,7 @@ def load_experiments(results_dir: Path) -> list[dict]:
                 "finished_utc": run.get("finished_utc"),
                 "scenarios": run["scenarios"],
                 "repeats": run["repeats"],
+                "plan": run.get("plan"),
                 "events": read_events(run_file.parent / "events.jsonl"),
             })
         except (ValueError, KeyError):

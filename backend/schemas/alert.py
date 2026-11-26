@@ -10,4 +10,5 @@ class AlertResponse(BaseModel):
     opened_at: AwareDatetime
     closed_at: AwareDatetime | None
     value_at_open: float | None
+    incident_id: int | None = None
     model_config = {"from_attributes": True}

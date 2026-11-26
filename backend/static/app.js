@@ -116,8 +116,8 @@ function experimentWindow(experiment) {
 function faultWindows(experiment, agent) {
     const starts = new Map();
     const bands = [];
-    for (const event of experiment.events.filter((e) => e.agent === agent)) {
-        const key = `${event.scenario}|${event.repeat}`;
+    for (const event of experiment.events.filter((e) => e.agent === agent || e.agent === "responder")) {
+        const key = `${event.agent}|${event.scenario}|${event.repeat}`;
         if (event.event === "inject_start") starts.set(key, new Date(event.ts_utc).getTime());
         if (event.event === "inject_end" && starts.has(key)) {
             bands.push({start: starts.get(key), end: new Date(event.ts_utc).getTime()});
@@ -137,7 +137,10 @@ async function loadExperiments() {
     for (const experiment of experiments) {
         const option = document.createElement("option");
         option.value = experiment.name;
-        option.textContent = `${new Date(experiment.started_utc).toLocaleString([], {hour12: false})} - ${experiment.scenarios.join(", ")} x${experiment.repeats * experiment.agents.length}`;
+        const content = experiment.plan
+            ? experiment.plan.join(", ")
+            : `${experiment.scenarios.join(", ")} x${experiment.repeats * experiment.agents.length}`;
+        option.textContent = `${new Date(experiment.started_utc).toLocaleString([], {hour12: false})} - ${content}`;
         experimentSelect.append(option);
     }
 }
@@ -452,14 +455,55 @@ function renderAlerts(containerId, alerts, emptyText) {
     container.append(table);
 }
 
+function renderIncidents(containerId, incidents, emptyText) {
+    const container = document.getElementById(containerId);
+    container.replaceChildren();
+    if (incidents.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = emptyText;
+        container.append(empty);
+        return;
+    }
+    const table = document.createElement("table");
+    const head = table.createTHead().insertRow();
+    for (const title of ["Status", "Target", "Scope", "Agents", "Metrics", "Alerts", "Opened", "Closed"]) {
+        const th = document.createElement("th");
+        th.textContent = title;
+        head.append(th);
+    }
+    const body = table.createTBody();
+    for (const incident of incidents) {
+        const isOpen = incident.closed_at === null;
+        const row = body.insertRow();
+        const cells = [
+            isOpen ? "open" : "closed",
+            incident.target,
+            incident.scope,
+            incident.agents.join(", "),
+            incident.metrics.map((m) => METRIC_NAMES[m] ?? m).join(", "),
+            String(incident.alert_count),
+            formatDateTime(incident.opened_at),
+            formatDateTime(incident.closed_at),
+        ];
+        cells.forEach((text, i) => {
+            const cell = row.insertCell();
+            cell.textContent = text;
+            if (i === 0 && isOpen) cell.className = "open";
+        });
+    }
+    container.append(table);
+}
+
 async function refresh() {
     const window = currentWindow();
     try {
         const latest = await loadLatestPerPair(window);
         renderCards(latest);
-        const [series, alerts] = await Promise.all([
+        const [series, alerts, incidents] = await Promise.all([
             loadSeries(latest, window),
             getJson("/alerts", {limit: 1000}),
+            getJson("/incidents", {limit: 1000}),
         ]);
         updateCharts("rtt-charts", series, "rtt_avg_ms",
             {log: logCheckbox.checked, unit: logCheckbox.checked ? "ms (log)" : "ms", metric: "rtt_avg_ms", window});
@@ -471,8 +515,8 @@ async function refresh() {
             {log: true, unit: "Mbit/s (log)", metric: "throughput_mbps", window});
         updateTimeline(alerts, series.map((s) => s.label), window);
         renderAlerts("open-alerts", alerts.filter((a) => a.closed_at === null), "No open alerts");
-        renderAlerts("recent-alerts", alerts.filter((a) => overlapsWindow(a, window)).slice(0, 30),
-            fixedWindow ? "No alerts in this window" : "No alerts yet");
+        renderIncidents("incidents", incidents.filter((i) => overlapsWindow(i, window)).slice(0, 30),
+            fixedWindow ? "No incidents in this window" : "No incidents yet");
         statusEl.textContent = fixedWindow ? "fixed window" : `updated ${new Date().toLocaleTimeString()}`;
     } catch (error) {
         statusEl.textContent = `error: ${error.message}`;

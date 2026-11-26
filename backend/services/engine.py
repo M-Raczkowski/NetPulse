@@ -1,6 +1,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.anomaly.lifecycle import AlertState, update_alert
 from backend.services.alert_store import find_open_alert, open_alert, close_alert
+from backend.services.incident_store import assign_incident, close_incident_if_done
 from backend.services.detection import is_anomalous
 from backend.services.series import list_active_pairs, fetch_metric_series
 
@@ -36,9 +37,11 @@ async def check_combination(
     new_state, event = update_alert(current, anomaly)
     STATES[(agent_id, target, metric, detector)] = new_state
     if event == "opened":
-        open_alert(db, agent_id, target, metric, detector, values[-1])
+        alert = open_alert(db, agent_id, target, metric, detector, values[-1])
+        await assign_incident(db, alert)
     if event == "closed":
         close_alert(open_row)
+        await close_incident_if_done(db, open_row.incident_id)
     return event
 
 
