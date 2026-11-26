@@ -1,5 +1,5 @@
 from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import DateTime, String, Integer, Float, Index
+from sqlalchemy import DateTime, String, Integer, Float, Index, ForeignKey
 from datetime import datetime
 from backend.db.session import Base
 
@@ -15,6 +15,8 @@ class Alert(Base):
     opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     value_at_open: Mapped[float | None] = mapped_column(Float, nullable=True)
+    incident_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("incidents.id", name="fk_alerts_incident_id"),
+                                                    nullable=True, index=True)
 
     __table_args__ = (
         Index("ix_opened_alerts", "agent_id", "target", "metric", "detector", "closed_at"),
